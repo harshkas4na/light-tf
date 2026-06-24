@@ -1,0 +1,30 @@
+[
+    {
+        "name": "network-1",
+        "type": "aws_vpc",
+        "properties": {
+            "cidr": "10.0.0.0/16"
+        },
+        "depends_on": []
+    },
+    {
+        "name": "server-1",
+        "type": "aws_instance",
+        "properties": {
+            "size": "t2.micro",
+            "region": "us-east-1",
+            "count": "3"
+        },
+        "depends_on": ["network-1"]
+    },
+    {
+        "name": "bucket-1",
+        "type": "s3",
+        "properties": {
+            "size": "5",
+            "region": "us-east-1",
+            "count": "1"
+        },
+        "depends_on": ["server-1"]
+    }
+]

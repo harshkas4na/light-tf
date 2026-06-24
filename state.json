@@ -1,0 +1,32 @@
+{
+  "resources": [
+    {
+      "logical_name": "network-1",
+      "type": "aws_vpc",
+      "real_world_id": "mock-id-14",
+      "properties": {
+        "cidr": "10.0.0.0/16"
+      }
+    },
+    {
+      "logical_name": "server-1",
+      "type": "aws_instance",
+      "real_world_id": "mock-id-62",
+      "properties": {
+        "count": "3",
+        "region": "us-east-1",
+        "size": "t2.micro"
+      }
+    },
+    {
+      "logical_name": "bucket-1",
+      "type": "s3",
+      "real_world_id": "mock-id-2c",
+      "properties": {
+        "count": "1",
+        "region": "us-east-1",
+        "size": "5"
+      }
+    }
+  ]
+}
