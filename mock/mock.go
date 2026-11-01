@@ -3,6 +3,7 @@ package mock
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 )
 
 type Resource struct {
@@ -13,12 +14,10 @@ type Resource struct {
 
 var services []Resource
 
-// Get all resources in the fake cloud
 func GetAllServices() []Resource {
 	return services
 }
 
-// Add a brand new service to the cloud
 func AddService(name string, resType string, properties map[string]string) string {
 	mock_id := fmt.Sprintf("mock-id-%x", rand.Intn(100))
 	services = append(services, Resource{
@@ -26,12 +25,20 @@ func AddService(name string, resType string, properties map[string]string) strin
 		Type:       resType,
 		Properties: properties,
 	})
-
 	return mock_id
 }
 
-// Safely check if a service exists.
-// Returns the Resource and a boolean (true if found, false if not)
+func DeleteService(name string) {
+	i := slices.IndexFunc(services, func(s Resource) bool {
+		return s.Name == name
+	})
+
+	// Safety check to prevent panic if index is not found (-1)
+	if i != -1 {
+		services = slices.Delete(services, i, i+1)
+	}
+}
+
 func GetServiceByName(name string) (Resource, bool) {
 	for _, svc := range services {
 		if svc.Name == name {
@@ -41,9 +48,7 @@ func GetServiceByName(name string) (Resource, bool) {
 	return Resource{}, false
 }
 
-// Overwrite the properties of an existing service
 func UpdateService(name string, newProperties map[string]string) {
-	// We use the index (i) to safely modify the original slice
 	for i := range services {
 		if services[i].Name == name {
 			services[i].Properties = newProperties

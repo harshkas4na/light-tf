@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"reflect"
+	"slices"
 )
 
 type ResourceConfig struct {
@@ -21,6 +22,7 @@ type StateResource struct {
 	Type        string            `json:"type"`
 	RealWorldID string            `json:"real_world_id"`
 	Properties  map[string]string `json:"properties"`
+	DependsOn   []string          `json:"depends_on"`
 }
 
 type State struct {
@@ -60,7 +62,6 @@ func saveState(state State) {
 }
 
 // refreshState ONLY cares about things currently in the state file.
-// It asks the mock cloud: "Do you still have this?"
 func refreshState(stateLoaded State) State {
 	var actualState State
 
@@ -68,7 +69,6 @@ func refreshState(stateLoaded State) State {
 		existing, exists := mock.GetServiceByName(st.LogicalName)
 
 		if !exists {
-			// it was deleted manually in the cloud. We skip adding it dropping it from state.
 			fmt.Printf("[REFRESH] Drift detected: %s is missing from cloud.\n", st.LogicalName)
 			continue
 		}
@@ -78,56 +78,13 @@ func refreshState(stateLoaded State) State {
 			Type:        existing.Type,
 			RealWorldID: st.RealWorldID,
 			Properties:  existing.Properties, // trust the cloud properties
+			DependsOn:   st.DependsOn,
 		})
 	}
 	return actualState
 }
 
-// func arrangeDesired(desiredState []ResourceConfig) []ResourceConfig {
-// 	var arrangeDesiredState []ResourceConfig
-
-// 	desiredDeps := make(map[string][]string)
-// 	configMap := make(map[string]ResourceConfig)
-
-// 	for _, st := range desiredState {
-// 		desiredDeps[st.Name] = st.DependsOn
-// 		configMap[st.Name] = st
-// 	}
-
-// 	for len(arrangeDesiredState) < len(desiredState) {
-// 		var resolvedThisRound string
-
-// 		for name, deps := range desiredDeps {
-// 			if len(deps) == 0 {
-// 				resolvedThisRound = name
-// 				break
-// 			}
-// 		}
-
-// 		if resolvedThisRound == "" {
-// 			log.Fatal("Cycle detected")
-// 		}
-
-// 		arrangeDesiredState = append(arrangeDesiredState, configMap[resolvedThisRound])
-// 		delete(desiredDeps, resolvedThisRound)
-
-// 		for name, deps := range desiredDeps {
-// 			var newDeps []string
-
-// 			for _, d := range deps {
-// 				if d != resolvedThisRound {
-// 					newDeps = append(newDeps, d)
-// 				}
-// 			}
-
-// 			desiredDeps[name] = newDeps
-// 		}
-// 	}
-
-// 	return arrangeDesiredState
-// }
-
-// // visit is our recursive helper for Depth-First Search
+// visit is our recursive helper for Depth-First Search
 func visit(
 	node ResourceConfig,
 	configMap map[string]ResourceConfig,
@@ -135,33 +92,25 @@ func visit(
 	visited map[string]bool,
 	sortedState *[]ResourceConfig,
 ) {
-	// Rule A: Cycle Detection
 	if visiting[node.Name] {
 		log.Fatalf("FATAL ERROR: Cycle detected involving resource: %s", node.Name)
 	}
-
-	// Rule B: Already processed
 	if visited[node.Name] {
 		return
 	}
 
-	// Rule C: Mark as currently exploring
 	visiting[node.Name] = true
 
-	// Rule D: Drill down into dependencies first
 	for _, depName := range node.DependsOn {
 		depNode, exists := configMap[depName]
 		if !exists {
-			log.Fatalf("FATAL ERROR: Dependency '%s' not found in configuration!", depName)
+			log.Fatalf("FATAL ERROR: Dependency '%s' not found in configuration/state!", depName)
 		}
-		// Recursively call visit for the dependency
 		visit(depNode, configMap, visiting, visited, sortedState)
 	}
 
-	// Rule E: Finished exploring dependencies. Mark as done and append!
 	visiting[node.Name] = false
 	visited[node.Name] = true
-
 	*sortedState = append(*sortedState, node)
 }
 
@@ -182,28 +131,66 @@ func arrangeDesired(desiredState []ResourceConfig) []ResourceConfig {
 	return sortedState
 }
 
-func planCmd(desiredState []ResourceConfig, state State) {
+func getMergedConfigs(desired []ResourceConfig, state State) []ResourceConfig {
+	merged := append([]ResourceConfig{}, desired...)
+
+	desiredMap := make(map[string]bool)
+	for _, d := range desired {
+		desiredMap[d.Name] = true
+	}
+
+	for _, st := range state.Resources {
+		if !desiredMap[st.LogicalName] {
+			merged = append(merged, ResourceConfig{
+				Name:      st.LogicalName,
+				Type:      st.Type,
+				DependsOn: st.DependsOn,
+			})
+		}
+	}
+	return merged
+}
+
+func planCmd(sortedAll []ResourceConfig, state State) {
 	fmt.Println("=== GENERATING PLAN ===")
-	// Reset plan in case we run this multiple times
 	plan = []Action{}
 
-	// Create a map for instant lookups instead of nested loops
 	stateMap := make(map[string]StateResource)
 	for _, st := range state.Resources {
 		stateMap[st.LogicalName] = st
 	}
 
-	for _, desired := range desiredState {
-		// Look up the resource in our state map
-		st, exists := stateMap[desired.Name]
+	desiredMap := make(map[string]ResourceConfig)
+	for _, d := range desiredState {
+		desiredMap[d.Name] = d
+	}
 
-		if !exists {
-			plan = append(plan, Action{Operation: "CREATE", Resource: desired})
-		} else {
-			if reflect.DeepEqual(desired.Properties, st.Properties) {
-				plan = append(plan, Action{Operation: "NO-OP", Resource: desired})
+	for i := len(sortedAll) - 1; i >= 0; i-- {
+		res := sortedAll[i]
+		_, isDesired := desiredMap[res.Name]
+		_, inState := stateMap[res.Name]
+
+		if inState && !isDesired {
+			plan = append(plan, Action{
+				Operation: "DELETE",
+				Resource:  res,
+			})
+		}
+	}
+
+	for _, res := range sortedAll {
+		desired, isDesired := desiredMap[res.Name]
+		st, inState := stateMap[res.Name]
+
+		if isDesired {
+			if !inState {
+				plan = append(plan, Action{Operation: "CREATE", Resource: desired})
 			} else {
-				plan = append(plan, Action{Operation: "UPDATE", Resource: desired})
+				if reflect.DeepEqual(desired.Properties, st.Properties) {
+					plan = append(plan, Action{Operation: "NO-OP", Resource: desired})
+				} else {
+					plan = append(plan, Action{Operation: "UPDATE", Resource: desired})
+				}
 			}
 		}
 	}
@@ -223,19 +210,29 @@ func applyCmd(plan []Action, state State) State {
 				Type:        action.Resource.Type,
 				RealWorldID: mock_id,
 				Properties:  action.Resource.Properties,
+				DependsOn:   action.Resource.DependsOn,
 			})
 			fmt.Printf("[APPLY] Created %s (ID: %s)\n", action.Resource.Name, mock_id)
 
 		} else if action.Operation == "UPDATE" {
 			mock.UpdateService(action.Resource.Name, action.Resource.Properties)
-
-			// We must also update the properties in our state memory!
 			for i := range state.Resources {
 				if state.Resources[i].LogicalName == action.Resource.Name {
 					state.Resources[i].Properties = action.Resource.Properties
 				}
 			}
 			fmt.Printf("[APPLY] Updated %s\n", action.Resource.Name)
+
+		} else if action.Operation == "DELETE" {
+			mock.DeleteService(action.Resource.Name)
+
+			i := slices.IndexFunc(state.Resources, func(s StateResource) bool {
+				return s.LogicalName == action.Resource.Name
+			})
+			if i != -1 {
+				state.Resources = slices.Delete(state.Resources, i, i+1)
+			}
+			fmt.Printf("[APPLY] Deleted %s\n", action.Resource.Name)
 		}
 	}
 	return state
@@ -265,12 +262,14 @@ func main() {
 	switch cmd {
 	case "plan":
 		curreState := refreshState(state)
-		sortedState := arrangeDesired(desiredState) // Catch the return value!
+		mergedConfigs := getMergedConfigs(desiredState, curreState)
+		sortedState := arrangeDesired(mergedConfigs)
 		planCmd(sortedState, curreState)
 
 	case "apply":
 		curreState := refreshState(state)
-		sortedState := arrangeDesired(desiredState) // Catch the return value!
+		mergedConfigs := getMergedConfigs(desiredState, curreState)
+		sortedState := arrangeDesired(mergedConfigs)
 		planCmd(sortedState, curreState)
 		updatedState := applyCmd(plan, curreState)
 		saveState(updatedState)
